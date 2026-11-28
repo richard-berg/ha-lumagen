@@ -413,6 +413,9 @@ async def _async_finish(
         elif result is not None and result.powered_down:
             power = POWER_RESTORE_FAILED
     except Exception:
+        # Cleanup didn't finish, so the unit's power state is unknown. Say so
+        # rather than let a later success notification claim it was untouched.
+        power = POWER_RESTORE_FAILED
         _LOGGER.exception("Unexpected error cleaning up after the Lumagen firmware session")
     finally:
         coordinator.async_set_firmware_update_active(False)
@@ -433,18 +436,24 @@ async def async_notify_install_complete(
     The Z97 power-off is presented as the expected end of an update, not a
     fault. An unconfirmed power restore is its own notification: the install
     succeeded, but the user must check which power state the unit reached.
+
+    Never raises: firmware was already installed, so a translation lookup or
+    notification failure must not turn that into an update-service error.
     """
-    if power == POWER_RESTORE_FAILED:
-        await async_notify(hass, coordinator, "firmware_repower_failed", {"version": version})
-        return
-    if not result.powered_down:
-        return
-    await async_notify(
-        hass,
-        coordinator,
-        "firmware_update_complete_notification",
-        {"version": version, "power": await async_power_text(hass, power)},
-    )
+    try:
+        if power == POWER_RESTORE_FAILED:
+            await async_notify(hass, coordinator, "firmware_repower_failed", {"version": version})
+            return
+        if not result.powered_down:
+            return
+        await async_notify(
+            hass,
+            coordinator,
+            "firmware_update_complete_notification",
+            {"version": version, "power": await async_power_text(hass, power)},
+        )
+    except Exception:
+        _LOGGER.exception("Could not post the firmware-complete notification")
 
 
 def _map_error(err: Exception) -> HomeAssistantError | None:

@@ -731,6 +731,50 @@ async def test_failure_notification_error_does_not_mask_mapped_error(
     assert "Could not post the firmware-failure notification" in caplog.text
 
 
+async def test_success_notification_error_does_not_fail_the_install(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    fast_timeouts: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rig = await _rig(hass, aioclient_mock, power_on=True)
+    result, power = await rig.install()
+    assert power == firmware.POWER_RESTORED
+    _use(patch.object(firmware, "async_notify", AsyncMock(side_effect=RuntimeError("i18n"))))
+
+    # Firmware is already installed: a notification failure must not surface.
+    await firmware.async_notify_install_complete(hass, rig.coordinator, "030326", result, power)
+
+    assert "Could not post the firmware-complete notification" in caplog.text
+
+
+async def test_unexpected_cleanup_failure_reports_power_unknown(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    fast_timeouts: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rig = await _rig(hass, aioclient_mock, power_on=True)
+    _use(
+        patch.object(
+            firmware, "_async_restore_power", AsyncMock(side_effect=RuntimeError("cleanup boom"))
+        )
+    )
+
+    result, power = await rig.install()
+
+    assert result is PROMOTED
+    # Cleanup didn't finish, so claiming the power state is unchanged is a lie.
+    assert power == firmware.POWER_RESTORE_FAILED
+    assert "Unexpected error cleaning up after the Lumagen firmware session" in caplog.text
+    assert rig.coordinator.firmware_update_active is False
+    assert not rig.coordinator.firmware_lock.locked()
+
+    await firmware.async_notify_install_complete(hass, rig.coordinator, "030326", result, power)
+    (message,) = notification_messages(hass)
+    assert "power state could not be confirmed" in message
+
+
 async def test_cancel_during_settle_returns_auto_powered_unit_to_standby(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, fast_timeouts: None
 ) -> None:
