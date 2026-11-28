@@ -336,10 +336,10 @@ def _resolve_target_entry(
     loaded entry. ``device_id`` and ``entity_id`` are both honored for
     multi-Lumagen setups; an entity is resolved to its device first.
 
-    Raises if a device/entity target is given that doesn't match any
-    loaded Lumagen entry, so a misrouted automation fails loudly instead
-    of quietly commanding the wrong unit. Area targets and ambiguous
-    multi-device calls are refused rather than silently partially applied.
+    Every supplied target must resolve to the same loaded Lumagen entry.
+    A missing, unrelated, or differently-owned target fails the whole call
+    before anything is written, so a misrouted automation cannot be
+    partially applied. Area targets are refused for the same reason.
     """
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
@@ -351,20 +351,7 @@ def _resolve_target_entry(
             "Area targets are not supported; select exactly one Lumagen device or entity."
         )
 
-    # Resolve any entity targets to their owning device.
-    if entity_ids:
-        ent_reg = er.async_get(hass)
-        for entity_id in entity_ids:
-            entity = ent_reg.async_get(entity_id)
-            if entity is not None and entity.device_id is not None:
-                device_ids.append(entity.device_id)
-
-    if not device_ids:
-        if entity_ids:
-            raise ServiceValidationError(
-                f"None of the targeted entities have a device linked to a loaded Lumagen "
-                f"config entry: {entity_ids!r}"
-            )
+    if not device_ids and not entity_ids:
         if len(loaded_entries) != 1:
             raise ServiceValidationError(
                 "Multiple Lumagens are loaded; target exactly one device or entity."
@@ -372,21 +359,57 @@ def _resolve_target_entry(
         return loaded_entries[0]
 
     dev_reg = dr.async_get(hass)
-    matched_entry_ids: set[str] = set()
+    ent_reg = er.async_get(hass)
+    matched_entries: dict[str, LumagenConfigEntry] = {}
+
+    # Resolve entity targets through their owning device, then check every
+    # device target. None may be skipped: one unrelated target in a list is
+    # enough to make the intended destination ambiguous.
+    for entity_id in entity_ids:
+        entity = ent_reg.async_get(entity_id)
+        if entity is None:
+            raise ServiceValidationError(
+                f"Targeted entity {entity_id!r} is not registered; nothing was sent."
+            )
+        if entity.device_id is None:
+            raise ServiceValidationError(
+                f"Targeted entity {entity_id!r} is not linked to a device; nothing was sent."
+            )
+        entry = _entry_for_device(dev_reg, entity.device_id, loaded_entries)
+        matched_entries[entry.entry_id] = entry
+
     for device_id in device_ids:
-        device = dev_reg.async_get(device_id)
-        if device is None:
-            continue
-        for entry in loaded_entries:
-            if entry.entry_id in _device_entry_ids(device):
-                matched_entry_ids.add(entry.entry_id)
-    if len(matched_entry_ids) > 1:
+        entry = _entry_for_device(dev_reg, device_id, loaded_entries)
+        matched_entries[entry.entry_id] = entry
+
+    if len(matched_entries) > 1:
         raise ServiceValidationError("Target exactly one Lumagen device or entity per call.")
-    if matched_entry_ids:
-        return next(entry for entry in loaded_entries if entry.entry_id in matched_entry_ids)
-    raise ServiceValidationError(
-        f"None of the targeted devices are linked to a loaded Lumagen config entry: {device_ids!r}"
-    )
+    return next(iter(matched_entries.values()))
+
+
+def _entry_for_device(
+    dev_reg: Any,
+    device_id: str,
+    loaded_entries: list[LumagenConfigEntry],
+) -> LumagenConfigEntry:
+    """Return the single loaded Lumagen entry a device target belongs to."""
+    device = dev_reg.async_get(device_id)
+    if device is None:
+        raise ServiceValidationError(
+            f"Targeted device {device_id!r} is not registered; nothing was sent."
+        )
+    matching = [entry for entry in loaded_entries if entry.entry_id in _device_entry_ids(device)]
+    if not matching:
+        raise ServiceValidationError(
+            f"Targeted device {device_id!r} is not linked to a loaded Lumagen config "
+            "entry; nothing was sent."
+        )
+    if len(matching) > 1:
+        raise ServiceValidationError(
+            f"Targeted device {device_id!r} is linked to multiple loaded Lumagen config "
+            "entries; target exactly one."
+        )
+    return matching[0]
 
 
 def _device_entry_ids(device: Any) -> set[str]:

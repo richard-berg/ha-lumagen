@@ -129,6 +129,8 @@ Not yet tested on hardware: a real install started from standby.
 - `lumagen.send_raw_command` — send any RS-232 command directly to the Lumagen. Useful for advanced features that aren't surfaced as entities (e.g. HDR test-pattern info frames during calibration). Pass `command` and optional `cr` (most `ZY`-prefixed commands need `cr: true`).
 
 Invalid device/entity targets fail rather than falling back to another device.
+Every supplied target must resolve to the same Lumagen: one missing, unrelated,
+or different-Lumagen target rejects the whole call before anything is sent.
 With multiple Lumagens loaded, explicitly target exactly one device or entity;
 area targets and calls matching multiple Lumagens are rejected.
 OSD message calls validate before changing the sticky block character and keep

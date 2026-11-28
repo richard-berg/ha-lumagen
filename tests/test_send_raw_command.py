@@ -168,13 +168,88 @@ async def test_service_rejects_unknown_device_target(hass: HomeAssistant) -> Non
     client = _make_client_mock()
     await _setup_entry(hass, client)
 
-    with pytest.raises(ServiceValidationError, match="None of the targeted devices"):
+    with pytest.raises(ServiceValidationError, match=r"not (registered|linked)"):
         await hass.services.async_call(
             DOMAIN,
             SERVICE_SEND_RAW_COMMAND,
             {ATTR_COMMAND: "ZQS00", "device_id": "does-not-exist"},
             blocking=True,
         )
+    client.send_command.assert_not_awaited()
+
+
+async def test_service_rejects_mixed_valid_and_unknown_device_target(
+    hass: HomeAssistant,
+) -> None:
+    """One unknown device in the list must fail the whole call, not be skipped."""
+    from homeassistant.helpers import device_registry as dr
+
+    client = _make_client_mock()
+    await _setup_entry(hass, client)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+
+    with pytest.raises(ServiceValidationError, match="not registered"):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SEND_RAW_COMMAND,
+            {ATTR_COMMAND: "ZQS01", "device_id": [device.id, "does-not-exist"]},
+            blocking=True,
+        )
+    client.send_command.assert_not_awaited()
+
+
+async def test_service_rejects_mixed_valid_and_unrelated_device_target(
+    hass: HomeAssistant,
+) -> None:
+    """An unrelated device in the list must fail, even alongside a valid one."""
+    from homeassistant.helpers import device_registry as dr
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    client = _make_client_mock()
+    await _setup_entry(hass, client)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    lumagen_device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+
+    other_entry = MockConfigEntry(domain="other_integration", data={}, unique_id="other")
+    other_entry.add_to_hass(hass)
+    unrelated_device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=other_entry.entry_id,
+        identifiers={("other_integration", "unrelated")},
+        name="Unrelated device",
+    )
+
+    with pytest.raises(ServiceValidationError, match="not linked to a loaded Lumagen"):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SEND_RAW_COMMAND,
+            {ATTR_COMMAND: "ZQS02", "device_id": [lumagen_device.id, unrelated_device.id]},
+            blocking=True,
+        )
+    client.send_command.assert_not_awaited()
+
+
+async def test_service_accepts_device_and_entity_on_the_same_lumagen(
+    hass: HomeAssistant,
+) -> None:
+    """A device and an entity it owns are the same target, not a conflict."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    client = _make_client_mock()
+    await _setup_entry(hass, client)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    entity_id = er.async_entries_for_device(er.async_get(hass), device.id)[0].entity_id
+
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SEND_RAW_COMMAND,
+        {ATTR_COMMAND: "ZQI57", "device_id": device.id, "entity_id": entity_id},
+        blocking=True,
+    )
+
+    assert [c for c in client.send_command.await_args_list if c.args == ("ZQI57",)]
 
 
 async def test_service_rejects_empty_command(hass: HomeAssistant) -> None:
