@@ -1,36 +1,55 @@
 #!/usr/bin/env bash
-# Set up a local Home Assistant for testing against a real Lumagen.
+# Set up a local Home Assistant that runs this custom integration.
 #
-# Home Assistant runs from a core checkout's venv, with this integration
-# symlinked into its config and aiolumagen installed editable from the sibling
-# checkout, so a change to either takes effect on the next restart. Safe to
-# run again; it only adds what is missing.
+# Identical in every integration repo: the domain, library and logger names
+# come from the integration's manifest.json. Installs the library editable from
+# a sibling checkout, symlinks the integration into Home Assistant's config and
+# writes a lean configuration.yaml if there is none. Safe to run again.
 #
-# HA_CORE     core checkout with a Python 3.14 .venv  (default: ../ha-dev)
-# AIOLUMAGEN  aiolumagen checkout                     (default: ../aiolumagen)
-# HA_CONFIG   Home Assistant config directory          (default: $HA_CORE/config)
+# HA_CORE     Home Assistant core checkout  (default: /workspaces/core)
+# HA_CONFIG   config directory               (default: $HA_CORE/config)
+# LIB_DIR     library checkout               (default: sibling of this repo)
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-core=${HA_CORE:-$(dirname "$repo")/ha-dev}
-lib=${AIOLUMAGEN:-$(dirname "$repo")/aiolumagen}
+core=${HA_CORE:-/workspaces/core}
 config=${HA_CONFIG:-$core/config}
-python=$core/.venv/bin/python
 
-[ -x "$python" ] || { echo "No venv at $core/.venv; set HA_CORE" >&2; exit 1; }
+if [ -x "$core/.venv/bin/python" ]; then
+    python=$core/.venv/bin/python
+elif [ -n "${VIRTUAL_ENV:-}" ]; then
+    python=$VIRTUAL_ENV/bin/python
+else
+    echo "No Python environment found; set HA_CORE" >&2
+    exit 1
+fi
 
-# A manifest pin that differs from the local version would otherwise make
-# Home Assistant replace the editable install from PyPI; dev_hass.sh passes
-# --skip-pip-packages aiolumagen for the same reason.
-"$python" -m uv pip install --python "$python" \
+read -r domain lib_name lib_loggers < <("$python" -c '
+import json, re, sys
+from pathlib import Path
+
+manifest = json.loads(next(Path(sys.argv[1], "custom_components").glob("*/manifest.json")).read_text())
+requirement = re.split(r"[=<>\[ ]", manifest["requirements"][0])[0]
+print(manifest["domain"], requirement, " ".join(manifest.get("loggers", [])))
+' "$repo")
+
+lib=${LIB_DIR:-$(dirname "$repo")/$lib_name}
+[ -f "$lib/pyproject.toml" ] || { echo "No $lib_name checkout at $lib; set LIB_DIR" >&2; exit 1; }
+
+# The manifest pins a released version, which would make Home Assistant replace
+# this editable install from PyPI; dev_hass.sh skips that for the same reason.
+uv pip install --python "$python" \
     -c "$core/homeassistant/package_constraints.txt" -e "$lib"
+echo "Installed $lib_name (editable) from $lib"
 
 mkdir -p "$config/custom_components"
-ln -sfn "$repo/custom_components/lumagen" "$config/custom_components/lumagen"
+ln -sfn "$repo/custom_components/$domain" "$config/custom_components/$domain"
+echo "Linked $repo/custom_components/$domain into $config/custom_components/"
 
 if [ ! -f "$config/configuration.yaml" ]; then
     # Lean on purpose: default_config pulls in Bluetooth, streaming and more.
-    cat > "$config/configuration.yaml" <<'EOF'
+    {
+        cat <<YAML
 frontend:
 config:
 history:
@@ -40,10 +59,16 @@ usb:
 logger:
   default: info
   logs:
-    custom_components.lumagen: debug
-    aiolumagen: debug
-EOF
+    custom_components.$domain: debug
+YAML
+        for logger in $lib_loggers; do
+            echo "    $logger: debug"
+        done
+    } > "$config/configuration.yaml"
+    echo "Wrote $config/configuration.yaml"
+else
+    echo "Kept existing $config/configuration.yaml"
 fi
 
-echo "Ready. Start Home Assistant with script/dev_hass.sh, or the"
-echo "'Home Assistant (Lumagen hardware)' launch configuration to debug."
+echo "Ready. Start Home Assistant with script/dev_hass.sh."
+echo "It runs in the foreground; its log is $config/home-assistant.log"

@@ -8,10 +8,10 @@
       "type": "debugpy",
       "request": "launch",
       "module": "homeassistant",
-      "python": "${workspaceFolder}/../ha-dev/.venv/bin/python",
+      "python": "/home/vscode/.local/ha-venv/bin/python",
       "args": [
         "-c",
-        "${workspaceFolder}/../ha-dev/config",
+        "/workspaces/core/config",
         "--skip-pip-packages",
         "aiolumagen"
       ],
