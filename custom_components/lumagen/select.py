@@ -22,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import LumagenConfigEntry, LumagenCoordinator, lumagen_command
 from .entity import LumagenBaseEntity
+from .presentation import signal_text
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -183,11 +184,16 @@ def _closest_aspect_label(raw: str | None) -> str | None:
     ``raw`` is the Lumagen's !I24 SSS field — zero-padded integer of
     ``aspect * 100`` (e.g. ``178`` for 16:9). Snap to the nearest entry;
     if ``raw`` can't be parsed return ``None`` so the UI shows no selection.
+
+    A no-signal report sends ``000`` rather than omitting the field. Without
+    normalizing that placeholder first, it would snap to the bottom entry and
+    present ``4:3`` as a detected aspect even though there is no signal.
     """
-    if raw is None:
+    text = signal_text(raw)
+    if text is None:
         return None
     try:
-        value = int(raw)
+        value = int(text)
     except TypeError, ValueError:
         return None
     return min(

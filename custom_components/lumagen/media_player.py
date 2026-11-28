@@ -31,6 +31,7 @@ attributes here are a convenience view.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from typing import Any
 
@@ -45,6 +46,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import LumagenConfigEntry, LumagenCoordinator, lumagen_command
 from .entity import LumagenBaseEntity
+from .presentation import signal_text
 
 # This integration surfaces inputs 1-8. The client accepts 1-19 for models
 # with more physical inputs; an input the device reports outside 1-8 simply
@@ -73,9 +75,11 @@ def _fmt_rate(hz: float | None) -> str | None:
     came out one below nominal. Keeping the fractional part matters for this
     audience specifically: 59.94 vs 60 is the distinction worth seeing.
 
-    Trailing zeros are dropped so integer rates stay short.
+    Trailing zeros are dropped so integer rates stay short. Zero, negative and
+    non-finite values are impossible refresh rates and are treated as absent,
+    matching the no-signal presentation rules.
     """
-    if hz is None:
+    if hz is None or not math.isfinite(hz) or hz <= 0:
         return None
     rounded = round(hz, 2)
     if rounded == int(rounded):
@@ -104,6 +108,7 @@ def _format_signal(
     letter is what separates them. Degrades gracefully: resolution alone ->
     ``2160``; rate alone -> ``60Hz``; neither -> ``None``.
     """
+    resolution = signal_text(resolution)
     rate_fmt = _fmt_rate(rate)
     if resolution:
         return f"{resolution}{scan or ''}{rate_fmt or ''}"
@@ -243,11 +248,11 @@ class LumagenMediaPlayer(LumagenBaseEntity, MediaPlayerEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         state = self.coordinator.data
         return {
-            "source_resolution": state.source_resolution,
+            "source_resolution": signal_text(state.source_resolution),
             # Decoded Hz, not the raw wire code: an attribute called
             # "refresh_rate" reporting "059" for 59.94 Hz was simply wrong.
             "source_refresh_rate": state.source_refresh_hz,
-            "output_resolution": state.output_resolution,
+            "output_resolution": signal_text(state.output_resolution),
             "output_refresh_rate": state.output_refresh_hz,
             "hdr_status": state.hdr_status.value if state.hdr_status else None,
             "colorspace": state.colorspace.value if state.colorspace else None,

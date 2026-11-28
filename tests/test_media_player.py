@@ -352,6 +352,20 @@ def test_media_title_none_when_powered_on_but_no_signal() -> None:
     assert entity.media_title is None
 
 
+@pytest.mark.parametrize("refresh_hz", [0.0, -1.0, float("inf"), float("nan")])
+def test_media_title_ignores_impossible_refresh_rates(refresh_hz: float) -> None:
+    """Zero/non-finite rates are not live signal text, even if hand-built."""
+    entity, _ = _media_player(
+        LumagenState(
+            power_on=True,
+            source_resolution="0000",
+            source_refresh_hz=refresh_hz,
+            source_mode=SourceMode.PROGRESSIVE,
+        )
+    )
+    assert entity.media_title is None
+
+
 def test_app_name_hdr_and_colorspace() -> None:
     entity, _ = _media_player(
         LumagenState(power_on=True, hdr_status=HdrStatus.HDR, colorspace=Colorspace.REC_2020)

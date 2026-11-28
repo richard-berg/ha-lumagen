@@ -27,6 +27,7 @@ from homeassistant.helpers.typing import StateType
 
 from .coordinator import LumagenConfigEntry
 from .entity import LumagenBaseEntity
+from .presentation import signal_text
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -89,7 +90,7 @@ SENSORS: tuple[LumagenSensorDescription, ...] = (
     LumagenSensorDescription(
         key="source_resolution",
         translation_key="source_resolution",
-        value_fn=lambda s: s.source_resolution,
+        value_fn=lambda s: signal_text(s.source_resolution),
     ),
     LumagenSensorDescription(
         key="source_vrate",
@@ -107,18 +108,18 @@ SENSORS: tuple[LumagenSensorDescription, ...] = (
     LumagenSensorDescription(
         key="source_aspect",
         translation_key="source_aspect",
-        value_fn=lambda s: s.source_aspect,
+        value_fn=lambda s: signal_text(s.source_aspect),
     ),
     LumagenSensorDescription(
         key="content_aspect",
         translation_key="content_aspect",
-        value_fn=lambda s: s.content_aspect,
+        value_fn=lambda s: signal_text(s.content_aspect),
     ),
     # --- Output characteristics ---
     LumagenSensorDescription(
         key="output_resolution",
         translation_key="output_resolution",
-        value_fn=lambda s: s.output_resolution,
+        value_fn=lambda s: signal_text(s.output_resolution),
     ),
     LumagenSensorDescription(
         key="output_vrate",
@@ -138,7 +139,7 @@ SENSORS: tuple[LumagenSensorDescription, ...] = (
     LumagenSensorDescription(
         key="output_aspect",
         translation_key="output_aspect",
-        value_fn=lambda s: s.output_aspect,
+        value_fn=lambda s: signal_text(s.output_aspect),
     ),
     # --- Enum-backed status sensors ---
     LumagenSensorDescription(
@@ -191,13 +192,13 @@ SENSORS: tuple[LumagenSensorDescription, ...] = (
         key="detected_source_aspect",
         translation_key="detected_source_aspect",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda s: s.detected_source_aspect,
+        value_fn=lambda s: signal_text(s.detected_source_aspect),
     ),
     LumagenSensorDescription(
         key="detected_content_aspect",
         translation_key="detected_content_aspect",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda s: s.detected_content_aspect,
+        value_fn=lambda s: signal_text(s.detected_content_aspect),
     ),
     LumagenSensorDescription(
         key="active_outputs",
@@ -312,13 +313,12 @@ def _resolution_label(
     there's no usable vertical resolution at all, which is also how a
     no-signal report (``0000``) surfaces.
     """
-    if vertical is None:
+    text = signal_text(vertical)
+    if text is None:
         return None
     try:
-        height = int(vertical)
+        height = int(text)
     except TypeError, ValueError:
-        return None
-    if height <= 0:
         return None
     if mode is SourceMode.INTERLACED:
         suffix = "i"
