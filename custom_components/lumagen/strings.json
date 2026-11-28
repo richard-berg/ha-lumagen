@@ -263,6 +263,12 @@
     "invalid_command": {
       "message": "Invalid Lumagen command: {error}"
     },
+    "invalid_number_value": {
+      "message": "This Lumagen control only accepts whole numbers; got {value}."
+    },
+    "invalid_hdr_mapping_nits": {
+      "message": "HDR mapping max nits must be 0 (to disable mapping) or 50-10000; got {value}."
+    },
     "not_connected": {
       "message": "Could not reach the Lumagen: {error}. The integration reconnects on its own; try again once it is back."
     },

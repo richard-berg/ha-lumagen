@@ -10,14 +10,17 @@ calling the helpers.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiolumagen import LumagenState
 from aiolumagen.state import SharpnessSensitivity
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
+from custom_components.lumagen.const import DOMAIN
 from custom_components.lumagen.coordinator import LumagenCoordinator
-from custom_components.lumagen.number import _set_fan_speed
+from custom_components.lumagen.number import NUMBERS, LumagenNumber, _set_fan_speed
 from custom_components.lumagen.select import (
     _closest_aspect_label,
     _current_sharpness_sensitivity,
@@ -138,6 +141,17 @@ async def test_switch_set_game_mode_dispatches_to_client() -> None:
 # ---------- Number wiring ----------
 
 
+def _number_entity(key: str, coord: MagicMock) -> LumagenNumber:
+    """Build a number entity around ``coord`` without the HA plumbing."""
+    description = next(d for d in NUMBERS if d.key == key)
+    entity = LumagenNumber.__new__(LumagenNumber)
+    entity.coordinator = coord
+    entity.entity_description = description
+    entity._optimistic_value = None
+    entity.async_write_ha_state = MagicMock()
+    return entity
+
+
 async def test_number_sharpness_level_routes_through_coordinator() -> None:
     """The slider must use the compound merge, not write the triple itself."""
     from custom_components.lumagen.number import NUMBERS, LumagenNumber
@@ -219,6 +233,98 @@ async def test_number_set_fan_speed_dispatches_to_client() -> None:
     # Passed through in device units — aiolumagen owns the wire conversion,
     # so the integration must NOT pre-adjust the value here.
     client.set_fan_speed.assert_awaited_once_with(4)
+
+
+async def test_number_fan_speed_entity_writes_and_tracks_value() -> None:
+    """The fan-speed entity dispatches to the client and remembers the value."""
+    client = MagicMock()
+    client.set_fan_speed = AsyncMock()
+    coord = MagicMock()
+    coord.client = client
+    coord.data = LumagenState()
+    entity = _number_entity("fan_speed", coord)
+
+    await entity.async_set_native_value(10)
+
+    client.set_fan_speed.assert_awaited_once_with(10)  # already device units
+    assert entity._optimistic_value == 10
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 6.5, 50.5])
+async def test_number_rejects_non_finite_and_fractional_values(value: float) -> None:
+    """No ``int()`` coercion: NaN/inf used to leak as 'Unknown error',
+    and fractions were silently truncated (7.9 sharpness became 7).
+    """
+    coord = MagicMock()
+    coord.async_set_sharpness = AsyncMock()
+    entity = _number_entity("sharpness_level", coord)
+
+    with pytest.raises(ServiceValidationError) as caught:
+        await entity.async_set_native_value(value)
+
+    assert caught.value.translation_domain == DOMAIN
+    assert caught.value.translation_key == "invalid_number_value"
+    assert caught.value.translation_placeholders == {"value": str(value)}
+    coord.async_set_sharpness.assert_not_awaited()
+    assert entity._optimistic_value is None
+
+
+@pytest.mark.parametrize("value", [-1, 49, 10001])
+async def test_number_rejects_out_of_range_hdr_nits(value: int) -> None:
+    """Valid HDR nits are 0 or 50-10000; reject before the coordinator."""
+    client = MagicMock()
+    client.set_hdr_intensity_mapping = AsyncMock()
+    coord = _coordinator_with(client)
+    entity = _number_entity("hdr_mapping_max_nits", coord)
+
+    with pytest.raises(ServiceValidationError) as caught:
+        await entity.async_set_native_value(value)
+
+    assert caught.value.translation_domain == DOMAIN
+    assert caught.value.translation_key == "invalid_hdr_mapping_nits"
+    client.set_hdr_intensity_mapping.assert_not_called()
+    assert coord.hdr_mapping_max_nits == 0
+
+
+@pytest.mark.parametrize("value", [0, 50, 10000])
+async def test_number_accepts_hdr_nits_boundaries(value: int) -> None:
+    client = MagicMock()
+    client.set_hdr_intensity_mapping = AsyncMock()
+    coord = _coordinator_with(client)
+    entity = _number_entity("hdr_mapping_max_nits", coord)
+
+    await entity.async_set_native_value(value)
+
+    client.set_hdr_intensity_mapping.assert_awaited_once_with(
+        display_max_nits=value, gamma_mode="A"
+    )
+
+
+def test_compound_number_descriptions_have_no_placeholder_set_fn() -> None:
+    """Sharpness and HDR must not fall back to the fan-speed writer."""
+    by_key = {d.key: d for d in NUMBERS}
+    assert by_key["sharpness_level"].set_fn is None
+    assert by_key["hdr_mapping_max_nits"].set_fn is None
+    assert callable(by_key["fan_speed"].set_fn)
+
+
+async def test_number_without_a_write_path_fails_loudly() -> None:
+    """An override/key mismatch must not quietly send the wrong command."""
+    description = dataclasses.replace(
+        next(d for d in NUMBERS if d.key == "sharpness_level"), key="orphan"
+    )
+    coord = MagicMock()
+    coord.async_set_sharpness = AsyncMock()
+    entity = LumagenNumber.__new__(LumagenNumber)
+    entity.coordinator = coord
+    entity.entity_description = description
+    entity._optimistic_value = None
+    entity.async_write_ha_state = MagicMock()
+
+    with pytest.raises(HomeAssistantError, match="no write path"):
+        await entity.async_set_native_value(3)
+
+    coord.async_set_sharpness.assert_not_awaited()
 
 
 def test_fan_speed_slider_matches_device_menu_range() -> None:
