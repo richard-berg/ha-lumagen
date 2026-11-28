@@ -9,7 +9,13 @@ from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiolumagen import HdrGammaMode, LumagenCommandError, LumagenState, SharpnessSensitivity
+from aiolumagen import (
+    HdrGammaMode,
+    LumagenCommandError,
+    LumagenError,
+    LumagenState,
+    SharpnessSensitivity,
+)
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -370,6 +376,26 @@ async def test_invalid_library_command_is_a_translated_user_error(hass: HomeAssi
         )
     assert err.value.translation_key == "invalid_command"
     assert err.value.translation_placeholders == {"error": "ASCII required"}
+
+
+async def test_unexpected_library_error_is_translated_not_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """A bare LumagenError must not escape as HA's generic "Unknown error".
+
+    The race this covers: a simple action starts just as the firmware gate or
+    an unload stops the client, so send_command raises the base LumagenError
+    ("called before start()") rather than a connection or command error.
+    """
+    client = make_client()
+    client.send_command.side_effect = LumagenError(
+        "LumagenClient.send_command called before start()"
+    )
+    await setup_entry(hass, client)
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(DOMAIN, "send_raw_command", {"command": "%"}, blocking=True)
+    assert err.value.translation_key == "command_failed"
+    assert "called before start" in err.value.translation_placeholders["error"]
 
 
 async def test_repeated_cancelled_power_waits_remove_their_listeners(hass: HomeAssistant) -> None:

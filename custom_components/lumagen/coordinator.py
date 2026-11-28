@@ -52,7 +52,10 @@ def lumagen_command[**P, R](
     anything else it reports as a generic "Unknown error", which is how a
     ``LumagenConnectionError`` ("Transport is not connected") reached them
     while the link was down. Invalid commands also need an actionable error,
-    and entity availability alone cannot gate already-running actions.
+    and entity availability alone cannot gate already-running actions. The
+    generic ``LumagenError`` branch is a last-resort translation for races the
+    two specific ones can't name — e.g. a command reaching the client after
+    the firmware gate or an unload stopped it ("called before start()").
     """
 
     @functools.wraps(func)
@@ -72,6 +75,12 @@ def lumagen_command[**P, R](
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_command",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        except LumagenError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
 
