@@ -26,7 +26,7 @@ The **screen** means the actual projector/TV output, not merely an HA state.
 
 | Pass | Order / budget | Gate |
 | --- | --- | --- |
-| P0, no hardware | Automated suites and fixture checks below; inspect the inventory and backups. | No unit-test failures; matching editable library, not the old published pin. |
+| P0, no hardware | Automated suites and fixture checks below; inspect the inventory and backups. | No unit-test failures; matching editable library (no public library release exists yet). |
 | P1, everyday UX | Setup, UI, state and controls: sections 1-3. Allow 60-90 minutes. | Correct screen and HA behavior; baseline restored after each case. |
 | P2, hostile link | Deterministic recipes in 3A, then sections 4-7 and 9. Allow several hours for backoff and recovery. | No unexplained actuation, ownership conflict, failed entry or unrecovered outage. |
 | P3, compatibility | Section 8, chosen source/display combinations, then a repeat of P1 smoke checks. | Every claimed format/topology has measured evidence. |
@@ -117,8 +117,9 @@ recovery and query-only startup. These use synthetic data, not the physical unit
 Passing these is not hardware qualification: RS-232 has no checksum, simulated
 devices cannot establish firmware timing, and only the hardware soak can
 establish the memory/day and recovery deadlines above. Develop against the
-editable sibling library; before release, publish its fixes and update the
-integration's pinned library requirement.
+editable sibling library. No public library release exists yet; before the
+first published release, publish its fixes and update the integration's pinned
+library requirement.
 
 ## The rig
 
@@ -139,7 +140,7 @@ the theater is free. Monitoring is passive.
 
 ### Set up
 
-1. Check out this repo and [aiolumagen](https://github.com/frankrosano/aiolumagen)
+1. Check out this repo and [aiolumagen](https://github.com/richard-berg/aiolumagen)
    side by side, next to a Home Assistant core checkout with a Python 3.14
    `.venv` (default `../ha-dev`; see [`script/dev_setup.sh`](../script/dev_setup.sh)).
 2. Run `script/dev_setup.sh`, then start Home Assistant with the **Home
@@ -281,7 +282,7 @@ phone/tablet normally used in the theater; retain screenshots, not credentials.
 
 | # | Action | Screen / HA acceptance and restoration |
 | --- | --- | --- |
-| U1 | Inspect names, icons, categories, units, ranges, selectors, more-info and history. Expand disabled entities too. | No untranslated keys, duplicate controls or unsupported media transport/volume buttons. Fan is **1-10**, sharpness **0-7**, HDR nits **0 to disable; 50-10000 otherwise**. Input selection is the media player's source list, not an input-select entity. Identity sensors are diagnostic; firmware is configuration. |
+| U1 | Inspect names, icons, categories, units, ranges, selectors, more-info and history. Expand disabled entities too. | No untranslated keys, duplicate controls or unsupported media transport/volume buttons. fan is **1-10**, sharpness **0-7**, HDR nits **0 to disable; 50-10000 otherwise**. Aspect ratio has **13 options**; auto aspect is a switch, with a separate diagnostic auto-aspect-status sensor; non-linear stretch is a diagnostic binary sensor. Source selection is the media player's source list. Aspect-preset and memory selection are selects. Identity sensors are diagnostic; firmware is configuration. |
 | U2 | Use the media card to power on/off and select two known inputs; repeat through more-info and a dashboard action. | Device, card power and source agree, source list is unique, and source/output scan letters and fractional rates are readable. The card must not keep showing stale "now playing" signal text in standby. Restore input/power. |
 | U3 | Change memory/aspect/auto-aspect and power using the physical remote while HA is open. Leave/reopen the dashboard. | Genuine report-backed changes appear without browser refresh. The aspect select is the nearest **detected content ratio**, not reliable readback of the manually selected preset; Letterbox/16:9 NZ cannot be distinguished. Verify applied geometry on the actual grid pattern, and restore the original preset and auto-aspect separately. |
 | U4 | In Developer Tools > States inspect translated enums; build one temporary automation using a lowercase state key. Change browser language if another supported frontend locale is used. | Pretty labels may translate; states/options remain valid keys (`normal`, `high`, `auto`, `hdr`, `sdr`, `off`, `small`, etc.). No raw invalid enum values or missing-translation errors. Delete the temporary automation. |
@@ -312,7 +313,7 @@ For each, compare the OSD **Info** screen with `lumagen_probe.py snapshot`.
 | # | Do | Expect | Verify |
 | --- | --- | --- | --- |
 | 3.1 | Run the guarded `exercise` command below after recording baselines. | Report-backed set/confirm/restore succeeds; compound fields stay intact. Review every excluded/unknown skip and manually cover it below, not as a hidden pass. Stop if restoration fails. | A: final result/exit code. O: every prompt |
-| 3.2 | Buttons: Power on/Standby; Menu/Exit/OK/arrows; Redetect aspect; Test pattern; OSD on/off; Query status; Show aspect; Clear OSD message; Restart inputs/outputs. Exercise Save only on a disposable configuration with explicit approval. | Every advertised button's physical effect matches its label; no double press or missing CR. There are no separate direct-input/aspect/HDR-setup buttons: use the media player/select/remote surfaces below. Exit pattern/menu and restore OSD/input/power. | O; A: audit |
+| 3.2 | Buttons: Power on/Standby; Menu/Exit/OK/arrows; Redetect aspect; Test pattern; OSD on/off; Query status; Show aspect; Clear OSD message; Restart inputs/outputs. Exercise Save only on a disposable configuration with explicit approval. | Every advertised button's physical effect matches its label; no double press or missing CR. Input, aspect and memory selection use the media player/select/remote surfaces below. Exit pattern/menu and restore OSD/input/power. | O; A: audit |
 | 3.3 | `send_raw_command`: safe `ZQS01`; compare game-mode switch with `ZY5511`/`ZY5510`, **`cr: true`**, after saving its current value. Submit empty, over-64-character and non-ASCII commands. Do not send arbitrary unknown ASCII to a real unit. | Read/query and documented setter work; restore game mode. Invalid forms/commands give clear validation errors, no traceback and no upstream write. Unknown-command passthrough is tested only against a dummy endpoint: it might be a real device command. | O; A: audit/tests |
 | 3.4 | `send_raw_command` targeting another integration's device. | Refused with a validation error. | O |
 | 3.5 | Commands while in standby. | Power on works; others fail cleanly or are ignored. | O; A: no error logs |
@@ -613,7 +614,7 @@ Note each source and display model in the results.
 | 8.7 | Turn the display off and on; unplug its HDMI cable; swap to a different display (other EDID: with and without Rec.2020). | Display supports Rec.2020 follows; output resolution and rate follow; no errors. |
 | 8.8 | Console/PC with the features supported by this Lumagen/display chain; toggle the Lumagen's game mode. | Switch and OSD agree. Record ALLM/VRR as N/A unless genuinely supported; no promise that a generic game-mode switch enables them. |
 | 8.9 | Switch inputs as fast as the remote allows for a minute. | Ends on the right input; no errors. |
-| 8.10 | Test patterns from the Lumagen; HDR setup screens. | Input status `test_pattern` where reported; no errors. |
+| 8.10 | Test patterns from the Lumagen; HDR calibration screens. | Input status `test_pattern` where reported; no errors. |
 
 ## 9. Network faults
 
@@ -782,12 +783,14 @@ On a disposable Home Assistant OS instance with the Lumagen's USB passed to it
 and every other entry disabled:
 
 **Blocked until the matching library is published and the integration pin
-updated together.** Current editable-only hardening cannot be qualified by
-installing the old published library. Do not waive this gate because both
-development metadata versions still print the same version numbers.
+updated together.** No public `aiolumagen` release exists yet, so current
+editable-only hardening cannot be qualified by installing from an index. Do not
+waive this gate because both development metadata versions still print the same
+version numbers.
 
-1. Install the previous release from the Marketplace (Home Assistant 2026.11 or
-   newer), set it up, and add an automation that compares an enum state.
+1. Once a previous published release exists, install it from the Marketplace
+   (Home Assistant 2026.11 or newer), set it up, and add an automation that
+   compares an enum state.
 2. Update from **Settings** > **Updates**. Expect the restart repair, and
    aiolumagen installed from PyPI at the pinned version.
 3. Every entity loads with the same entity ID; the automation behaves as the

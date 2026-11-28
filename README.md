@@ -1,11 +1,11 @@
 # ha-lumagen
 
-[![Validate](https://github.com/frankrosano/ha-lumagen/actions/workflows/validate.yml/badge.svg)](https://github.com/frankrosano/ha-lumagen/actions/workflows/validate.yml)
-[![Tests](https://github.com/frankrosano/ha-lumagen/actions/workflows/tests.yml/badge.svg)](https://github.com/frankrosano/ha-lumagen/actions/workflows/tests.yml)
+[![Validate](https://github.com/richard-berg/ha-lumagen/actions/workflows/validate.yml/badge.svg)](https://github.com/richard-berg/ha-lumagen/actions/workflows/validate.yml)
+[![Tests](https://github.com/richard-berg/ha-lumagen/actions/workflows/tests.yml/badge.svg)](https://github.com/richard-berg/ha-lumagen/actions/workflows/tests.yml)
 
 Home Assistant custom integration for a [Lumagen Radiance Pro](https://www.lumagen.com/) video processor.
 
-This integration is a thin wrapper over [`aiolumagen`](https://github.com/frankrosano/aiolumagen). All protocol work — parsing, state tracking, commands — lives in the library; the integration adds HA lifecycle, entities, and a config flow.
+This integration is a thin wrapper over [`aiolumagen`](https://github.com/richard-berg/aiolumagen). All protocol work — parsing, state tracking, commands — lives in the library; the integration adds HA lifecycle, entities, and a config flow.
 
 ## Topology
 
@@ -37,7 +37,7 @@ Direct RS-232 (cabled from your HA host to the Lumagen's DB9) also works — the
 
 ### Marketplace (Home Assistant 2026.11+) or HACS
 
-[![Open your Home Assistant instance and open this repository in the Marketplace or HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=frankrosano&repository=ha-lumagen&category=integration)
+[![Open your Home Assistant instance and open this repository in the Marketplace or HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=richard-berg&repository=ha-lumagen&category=integration)
 
 1. Select the badge above. It opens this repository in **Settings** → **Marketplace** on Home Assistant 2026.11 and newer, or in HACS on older versions, and offers to add it as a custom repository.
 2. Install **Lumagen Radiance Pro**.
@@ -88,13 +88,16 @@ Separately, note that Full v5 is a **firmware requirement**, not just a menu pre
 
 ## Exposed entities
 
-- **Binary sensors**: Power, HDR active, Auto aspect detection (diagnostic), Display supports Rec.2020 (diagnostic), Serial connected (diagnostic)
-- **Sensors** (diagnostic): Model, Firmware, HDR source max/min luminance, HDR source MaxCLL
-- **Sensors** (primary): Current input, Input memory, Source/Output resolution, Source/Output refresh rate (Hz), Source/Content aspect, Colorspace (enum), HDR status (enum), Input status (enum), Source mode (enum: Interlaced / Progressive / No input)
-- **Buttons**: Power on/Standby, full OSD nav (Menu/Exit/OK/Menu off/Up/Down/Left/Right), direct inputs 1–8 + Previous, all aspect presets (4:3, Letterbox, 16:9, 16:9 NZ, 1.85, 2.35, 2.40), Auto aspect on/off, Redetect aspect, Memory A–D, HDR setup, Test pattern, OSD on/off, Save to NVRAM, Query status
-- **Selects**: Input (1–8), Aspect ratio (7 options), Memory (A–D), Sharpness sensitivity (Normal/High), Subtitle shift (Off/Small/Large), HDR gamma mode (Auto/HDR/SDR)
-- **Switches**: Sharpness, Game mode
-- **Numbers**: Sharpness level (0–7), Minimum fan speed (0–9), HDR mapping max nits (0 to disable; 50–10000 to set display peak)
+- **Media player**: The device's primary entity — power on/standby and source selection. Inputs 1–8 use the Lumagen's configured labels (falling back to `Input N`), and the card shows the live source → output signal path plus HDR/colorspace while powered on.
+- **Remote**: Sends friendly command names or raw RS-232 tokens via `remote.send_command`. Covers OSD navigation, input/aspect/memory keys and misc commands; the CR-terminated Save and Show aspect actions are buttons instead.
+- **Binary sensors**: Power, HDR active, Non-linear stretch (diagnostic), Display supports Rec.2020 (diagnostic), Serial connected (diagnostic)
+- **Sensors** (diagnostic): Model, Firmware, Physical input, Detected source/content aspect, Active outputs, Output CMS, Output style, Input config, Auto aspect status, HDR source max/min luminance, HDR source MaxCLL
+- **Sensors** (primary): Current input, Input memory, Source/Output resolution (short and full with scan mode), Source/Output refresh rate (Hz), Source/Content/Output aspect, Colorspace (enum), HDR status (enum), Input status (enum), Source mode (enum: Interlaced / Progressive / No input), Output mode (enum)
+- **Buttons**: Power on/Standby, OSD nav (Menu/Exit/OK/Up/Down/Left/Right), Redetect aspect, Test pattern, OSD on/off, Show aspect on screen, Clear OSD message, Restart all inputs, Restart outputs, Save to NVRAM (configuration), Query status (diagnostic)
+  Input, aspect-preset and memory selection live on the media player and selects; the remote covers the remaining one-shot navigation keys, and `send_raw_command` reaches any raw command.
+- **Selects**: Aspect ratio (13 options: 4:3, Letterbox, 16:9, 16:9 NZ, 1.85, 1.90, 2.00, 2.10, 2.20, 2.35, 2.40, 2.55, 2.76), Memory (A–D), Sharpness sensitivity (Normal/High), Subtitle shift (Off/Small/Large), HDR gamma mode (Auto/HDR/SDR). Source selection lives on the media player.
+- **Switches**: Sharpness, Game mode, Auto aspect detection
+- **Numbers**: Sharpness level (0–7), Minimum fan speed (1–10), HDR mapping max nits (0 to disable; 50–10000 to set display peak)
 - **Update**: Firmware — offers new Radiance Pro firmware from lumagen.com and installs it (see below)
 
 The enum sensors and the Sharpness sensitivity, Subtitle shift and HDR gamma mode selects show translated labels, but their states are lowercase keys: use those in automations and templates, e.g. `rec_709`, `hdr`, `no_source`, `no_input`, `disabled`, `small`, `auto`. (Before 0.10.0 they were the raw labels, like `Rec.709` or `HDR`.)
@@ -103,7 +106,7 @@ The enum sensors and the Sharpness sensitivity, Subtitle shift and HDR gamma mod
 
 The **Firmware** update entity watches Lumagen's [release page](https://www.lumagen.com/software-updates/radiance-pro-updates) and can install a new release from Home Assistant.
 
-> **Use at your own risk.** This is an independent, reverse-engineered implementation with no association with or endorsement by Lumagen, Inc. It has been tested on one Radiance Pro 4242. Read the [aiolumagen firmware warning](https://github.com/frankrosano/aiolumagen#firmware-updates) before your first install.
+> **Use at your own risk.** This is an independent, reverse-engineered implementation with no association with or endorsement by Lumagen, Inc. It has been tested on one Radiance Pro 4242. Read the [aiolumagen firmware warning](https://github.com/richard-berg/aiolumagen#firmware-updates) before your first install.
 
 - **Checking.** The release page is checked once a day. The updater zip (~3 MB) is downloaded only when you press **Install**, and is handled in memory. Disable the entity to stop all checks.
 - **Identity.** Before entering update mode, the session rechecks the selected unit's known model number and nonzero serial. A missing or all-zero serial cannot distinguish two otherwise-identical units.
@@ -124,9 +127,12 @@ From Home Assistant, over its own ESPHome connection to the bridge at 230400, on
 
 Not yet tested on hardware: a real install started from standby.
 
-## Service
+## Services
 
-- `lumagen.send_raw_command` — send any RS-232 command directly to the Lumagen. Useful for advanced features that aren't surfaced as entities (e.g. HDR test-pattern info frames during calibration). Pass `command` and optional `cr` (most `ZY`-prefixed commands need `cr: true`).
+- `lumagen.send_raw_command` — send any RS-232 command directly to the Lumagen. Useful for advanced features that aren't surfaced as entities (e.g. HDR test-pattern info frames during calibration). Pass `command` and optional `cr` (most `ZY`-prefixed commands need `cr: true`; for example `ZY5511` enables game mode and `ZY5510` disables it).
+- `lumagen.send_osd_message` — print a message on the Lumagen's on-screen display.
+- `lumagen.set_input_label` — name an input (1–8) in one or all memory banks.
+- `lumagen.restart_input` — pulse HDMI hotplug on one input (or omit `input` for all inputs).
 
 Invalid device/entity targets fail rather than falling back to another device.
 Every supplied target must resolve to the same Lumagen: one missing, unrelated,
@@ -151,14 +157,16 @@ enabled with a manually verified baseline and operator confirmation.
 
 Alpha / prototype. Not yet in the Marketplace/HACS catalog — add it from the badge under [Installation](#installation).
 
-### Unreleased hardening
+### Unreleased dependency
 
-The current adversarial-hardening changes require the matching editable
-`aiolumagen` sibling checkout. Versions and the integration's published-library
-pin are intentionally unchanged while this development work is tested. Do not
-deploy this integration checkout against the older published library: first
-release the library fixes and update the pin together.
+No public `aiolumagen` release exists yet (tracked by
+[issue #1](https://github.com/richard-berg/ha-lumagen/issues/1)). This checkout
+therefore requires the matching editable sibling library via
+`[tool.uv.sources]`; the `aiolumagen==…` pin in `manifest.json` is a placeholder
+and HACS/Marketplace installs will fail until the library is published. Do not
+deploy this integration checkout against an older library: release the library
+and update the pin together.
 
 ## License
 
-MIT. See [`LICENSE`](https://github.com/frankrosano/ha-lumagen/blob/main/LICENSE).
+MIT. See [`LICENSE`](https://github.com/richard-berg/ha-lumagen/blob/main/LICENSE).

@@ -16,9 +16,10 @@ send_raw_command:
       name: Command
       description: >
         The command string, exactly as documented (no terminator). For
-        example "ZQI53" to query game mode, or "ZY551" to enable game
-        mode. ZY-prefixed commands typically need the carriage-return
-        terminator — set the "Add CR terminator" option for those.
+        example "ZQI53" to query game mode, "ZY5511" to enable game mode,
+        or "ZY5510" to disable it. ZY-prefixed commands typically need the
+        carriage-return terminator — set the "Add CR terminator" option for
+        those.
       required: true
       example: "ZQI53"
       selector:
