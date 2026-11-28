@@ -77,7 +77,7 @@ its own expectation says.
 | --- | --- | --- |
 | I1 | The entry never ends up in **Failed to set up**, **Migration error** or **Failed to unload** during normal operation. **Retrying setup** is fine while unreachable. The deliberate mid-firmware manual-unload exception is isolated in 10.11, not scored as a normal pass. | A: `monitor`, `scenarios` |
 | I2 | The integration never changes the device on its own. On start, reconnect, recovery, reload and restart it sends queries only (`ZQ…`, `ZE2`); anything else must come from a user or automation action. | A: `fault_proxy.py` audit, unsolicited writes = 0. O: no OSD message, input, aspect, memory or power change on screen during restarts and reconnects. |
-| I3 | At the default 15 s poll, a lost link is noticed within 75 s of fault start, and recovery completes within 360 s of fault end, without a reload. Continuous junk must not extend liveness. Measure both deadlines, not merely eventual recovery. | A: `monitor`, `scenarios` |
+| I3 | At the default 15 s poll, a lost link is noticed within 75 s of fault start, and recovery completes within 360 s of fault end, without a reload. A connection that closes or resets is noticed within **5 s**, not 75 — that fault is reported to the client rather than inferred from silence. Continuous junk must not extend liveness. Measure both deadlines, not merely eventual recovery. | A: `monitor`, `scenarios` |
 | I4 | Every outage has a cause: an injected fault, a USB removal, an entry reload, a Home Assistant restart, or an operator mark. | A: `monitor` (unexplained outages = 0) |
 | I5 | Report-backed HA values match fresh device reports, including after recovery. Write-only/optimistic values are explicitly distinguished and checked against the OSD; HA success alone is not proof of actuation. | O: OSD **Info** / setting menu against `snapshot` |
 | I6 | Malformed, unexpected or damaged device output never changes the unit's identity (model, firmware), raises an error, or leaves an enum entity in a state outside its options. | A: `scenarios` (identity check, error logs) |
@@ -101,6 +101,14 @@ Run both repositories' automated suites in their existing development venvs:
 (cd ../aiolumagen && .venv/bin/python -m pytest -q)
 .venv/bin/python -m pytest -q tests/test_hardware_fault_proxy.py tests/test_hardware_probe.py
 ```
+
+Run the library suite in a venv that does **not** have
+`pytest-homeassistant-custom-component` installed — its `verify_cleanup` fixture
+fails any test that opens a socket, so four transport/lifecycle tests fail for a
+reason that has nothing to do with the library. If the two repositories share
+one environment, add `-p no:homeassistant` for the library run and do not score
+that gate on those four node IDs. In `aiolumagen`, `uv run pytest` gives an
+isolated environment; reusing this repository's venv does not.
 
 The integration's [adversarial tests](../tests/test_adversarial.py) cover
 overlapping compound controls, stale readback, command gating across firmware
@@ -222,7 +230,7 @@ host `lsof`/`fuser` inspection of the specific adapter, not all serial devices.
 
 | Tool | Use |
 | --- | --- |
-| [`fault_proxy.py`](fault_proxy.py) | Logs/audits traffic and injects downstream corruption, latency, silence, duplication, truncation, splitting, stalls, echo and connection faults. `mute-report I30 30` selectively withholds readback; `repeat-inject bad_power 0.2 120` generates deterministic invalid output even with real replies dropped. Both are time-boxed; `clear` cancels them. Open `nc 127.0.0.1 14998`, then `help`. |
+| [`fault_proxy.py`](fault_proxy.py) | Logs/audits traffic and injects downstream corruption, latency, silence, duplication, truncation, splitting, stalls, echo and connection faults. Counts unsolicited writes *and* queries (`queries`, `device_info_queries`), so a recovery can be shown to have re-read device info without a reload. `mute-report I30 30` selectively withholds readback; `repeat-inject bad_power 0.2 120` generates deterministic invalid output even with real replies dropped. Both are time-boxed; `clear` cancels them without resetting counters. Open `nc 127.0.0.1 14998`, then `help`. |
 | [`lumagen_probe.py`](lumagen_probe.py) `scenarios` | Automated P cases, including noise-only traffic and malformed/overflow reports. Check individual results and selected/planned totals. No match or cancellation is not a pass. This does not certify screen fidelity or every entity/registry ID. |
 | `lumagen_probe.py exercise` | Set/confirm/restore report-backed controls, checking compound preservation. `--allow sound picture power` widens impact; `--operator` asks for screen confirmation. Ambiguous/optimistic aspect, HDR, fan and subtitle controls are excluded unless `--allow-unverified --operator` is explicitly supplied **after** aligning the recorded physical baseline. It attempts restoration on failure, restores collateral fields, and aborts if restoration fails. Inspect every skip. In P pass `--proxy-control` so writes are announced and logged. |
 | `lumagen_probe.py monitor` | The soak monitor: I1, I3, I4, I7, I8, I9, I10. `--tty ttyUSB0` treats USB removals as causes; `--proxy-log` the proxy's faults; `--marks` your own. Survives Home Assistant restarts. Prints a report hourly and on exit; exits non-zero on failure. |
@@ -241,6 +249,10 @@ not simply without bytes;
 reconnects start immediately, then back off 5, 10, 20, 40… up to 300 s. Hence
 75 s to notice and 360 s to recover. With a different poll interval, pass
 `--detect-deadline` and `--recovery-deadline` to the tools.
+
+The backoff is only *evaluated* once per poll tick, so the effective spacing is
+`max(tick, delay)`: the 300 s cap behaves like ~315 s and the worst case is a
+shade under the 360 s recovery deadline. A ~315 s recovery is a pass.
 
 Use 15 s for fault qualification. At 600 s polling, staleness is 900 s, so
 the default 75 s detection threshold is intentionally inapplicable. Restore
@@ -332,7 +344,8 @@ Start with report-backed steps (add `--proxy-control 127.0.0.1:14998` in P):
 Only after aligning **all** OSD/HA optimistic baselines, repeat with
 `--allow-unverified --allow sound picture power --operator`. This explicitly
 includes aspect, HDR mapping, fan and subtitle steps; a pass confirms what HA
-sent and the operator saw, not a nonexistent device query. Use the individual
+sent and the operator saw, not a nonexistent device query. For subtitle shift
+specifically, **C7** is the readback proof the exerciser cannot supply. Use the individual
 manual cases when a setting cannot safely be restored. In particular, the
 aspect exercise requires a test pattern/preset where the actual selected
 numeric preset already matches the detected-ratio label, with auto-aspect/NLS
@@ -475,6 +488,33 @@ unit. Repeat with a queued compound pair. Firmware ownership variants are
 covered by 10.7 and the simulated tests, not by crashing a real flash. Clear
 faults and verify there is no delayed input/power/OSD change for one minute.
 
+**C7 - The empirical Full v5 tail (indices 25 and 26).**
+
+`ZQI25` appears nowhere in Tip0011; everything after payload index 22 is
+inferred, and the two documented-by-inference fields are subtitle shift (25) and
+auto-aspect status (26). A firmware that inserts one field shifts **both**
+silently, and nothing else in the plan would notice.
+
+Both are only meaningful read from the **physical remote**, because neither can
+be distinguished from the integration's optimistic value when HA itself did the
+write:
+
+1. Note the OSD value, then change subtitle shift with the Lumagen's remote
+   (`ZY553` levels 0/1/2, or the setting menu). The subtitle-shift select must
+   follow within one push, with no HA write. It reads `Off`/`3%`/`6%`.
+2. Change auto aspect with the remote (or via subtitle-shift inhibition). The
+auto-aspect switch and the diagnostic auto-aspect-status sensor must follow. Do
+not read `Disabled` as enabled — the three-way status collapses to a boolean on
+the wire and only `On` means on.
+3. Do both once per firmware version. If either does not follow, stop: treat it
+as an index mapping regression, not a cosmetic sensor bug, and record the raw
+`!I25` line from the proxy log.
+
+On firmware whose payload stops before index 25 (the recorded `030225` shape),
+both fields stay unknown by design — record that as the expected result for that
+version rather than a failure, and confirm the select/switch keep working
+optimistically.
+
 ## 4. Protocol and link faults
 
 Topology P. Run the suite, then the long scenario once per release:
@@ -493,7 +533,7 @@ Topology P. Run the suite, then the long scenario once per release:
 | short stall / long stall | output held 30 s / 90 s, then burst | stays up / drops and recovers |
 | device silent, commands lost | one direction silent for 2 minutes | drops within 75 s, recovers |
 | noise-only traffic | real replies dropped, invalid reports continue every 0.2 s | Still unavailable within 75 s of fault start; junk must not restart liveness/backoff. |
-| connection closed, connection reset | FIN / RST | reconnects |
+| connection closed, connection reset | FIN / RST | **noticed within 5 s** — asserted against its own deadline, not the campaign's 75 s, because a poll-tick regression hides inside 75 s — then reconnects |
 | connections refused 2 min, device port gone 1 min | nothing to connect to | drops, backs off, recovers |
 | flapping link | closed 12 times, 5 s apart | recovers; warnings bounded |
 | reload during outage, restart during outage | Home Assistant reload or restart while unreachable | **Retrying setup**, never **Failed**; loads when the link returns |
@@ -502,7 +542,12 @@ Topology P. Run the suite, then the long scenario once per release:
 
 Every scenario also checks I2 (no unsolicited writes), I9 (no second
 connection), that a command works after recovery, and that no errors were
-logged. Then by hand:
+logged. `long stall` and `device silent` additionally require a **fresh
+`ZQS01` after recovery** (`status` → `device_info_queries`): device info is
+never pushed and routine polling never asks for it, so that counter advancing
+is the only evidence the handshake re-ran and a firmware change made while the
+link was down would be re-read rather than stay invisible until a reload. Then
+by hand:
 
 | # | Do | Expect | Verify |
 | --- | --- | --- | --- |
@@ -539,7 +584,9 @@ Start overflow_suffix with the unit **on**: the valid-looking standby suffix
 must not turn HA's power state off, even briefly; inspect the state-event
 journal as well as the screen. Follow with a real Query status. Invalid HDR
 measurements must not show `nan`/`inf`. `status` shows active report mutes,
-repeated injection, and counters; `clear` cancels both new fixtures.
+repeated injection, and counters, including `queries` and
+`device_info_queries`; `clear` cancels both new fixtures but is not a counter
+reset, so a before/after delta survives it.
 
 The proxy preserves stream ordering, not per-command transaction IDs. Stalls
 and upstream latency deliberately hold queued traffic; after those tests,
@@ -615,6 +662,7 @@ Note each source and display model in the results.
 | 8.8 | Console/PC with the features supported by this Lumagen/display chain; toggle the Lumagen's game mode. | Switch and OSD agree. Record ALLM/VRR as N/A unless genuinely supported; no promise that a generic game-mode switch enables them. |
 | 8.9 | Switch inputs as fast as the remote allows for a minute. | Ends on the right input; no errors. |
 | 8.10 | Test patterns from the Lumagen; HDR calibration screens. | Input status `test_pattern` where reported; no errors. |
+| 8.11 | With an anamorphic lens/preset active, if the rig has one: read the output width sensor and compare with the OSD output info. | Width is the **raster** the device states (`!O01`), e.g. 4096 for a 4096×2160 output. It must not be the aspect-derived 5119 that a 2.37 output aspect produces, which is the wrong number for a scaled output rather than an imprecision. No anamorphic rig: BLOCKED, not N/A — record it. |
 
 ## 9. Network faults
 
@@ -698,7 +746,14 @@ Then from Home Assistant, with the entry enabled:
 | 10.10 | F0: wrong model/serial, malformed/oversize/redirected archive, cancelled power-on/settle, disconnect during erase/payload/copy, post-commit verify failure, failed hand-back and unconfirmed power restore. | Exact guards, cleanup, no-success-shaped fallback and useful notifications verified by fixtures below. Do not reproduce these by sabotaging a real live write. | A; visual variant BLOCKED without a safe isolated UI rig |
 | 10.11 | **Isolated exception test, synthetic session preferred:** manually reload/unload/disable/delete during download or session. | Refused manual unload may leave HA **Failed to unload**; no firmware work begins after an entry disappeared during preparation, no competing client, no orphan client restart. Finish safely, then restart HA to recover. Record **I1-EXCEPTION**, never normal PASS. Do not use this experiment during a real flash. | A; O in disposable instance |
 
-Record each run's duration and flush retries.
+Record each run's duration and flush retries. **Zero retries is a record, not a
+qualification of the retry path**: with the bridge's 1 s flush budget a 4096-byte
+block normally drains inside it, and that path has fired exactly once in every
+hardware run to date. Treat it as unexercised unless a run produces one, and say
+so in the results rather than leaving the ledger row looking covered. Forcing it
+needs a deliberate bridge-side flush-budget change, which is a separate approved
+`esphome-lumagen` exercise with a recorded revert — not part of an ordinary F2.
+
 At completion photograph the firmware/Info and power state, check device-page
 software version, dismiss only understood notifications, verify entry LOADED
 and all controls restored, and perform one query plus a harmless OSD message.
@@ -715,15 +770,16 @@ hostile image parsing. Record newly found issues against the closest row.
 | Failure family / regression | Physical/operator cases | Deterministic automation / fixture |
 | --- | --- | --- |
 | Form retry, missing/occupied port, empty/wrong identity, flow cancel/duplicate, options persistence | 1.1-1.14, U6-U8 | [config flow](../tests/test_config_flow.py), [setup retry](../tests/test_setup_retry.py) |
-| Lost link, reconnect notification, setup/reload warning flood, one owner, cancelled startup/stop, stale bytes | 4-7, U5, 3.8, C6 | [cross-layer TCP](../tests/test_stack_lifecycle.py), [HA adversarial](../tests/test_adversarial.py), library [robustness](../../aiolumagen/tests/test_robustness.py); PTY duplicate-open and waiter/cancellation stress |
+| Lost link, reconnect notification, setup/reload warning flood, one owner, cancelled startup/stop, stale bytes, delayed notice of an abrupt close, device-info not re-queried on recovery | 4-7, U5, 3.8, C6 | [cross-layer TCP](../tests/test_stack_lifecycle.py), [HA adversarial](../tests/test_adversarial.py), library [robustness](../../aiolumagen/tests/test_robustness.py); PTY duplicate-open and waiter/cancellation stress. `scenarios` itself asserts prompt close detection (`detect=PROMPT_DETECT`) and the post-recovery `ZQS01`; both tool tests are in [probe tests](../tests/test_hardware_probe.py) and [proxy tests](../tests/test_hardware_fault_proxy.py) |
 | Junk liveness, overflow suffix, atomic malformed status/booleans, nonfinite measurements | 2.8/2.9, 4.4 | New proxy presets/repeated injection, library [protocol tests](../../aiolumagen/tests/test_protocol.py) and robustness fuzz; HA TCP noise test |
 | Sharpness merge/race and equal-reply rejection, HDR merge, failed compound writes | C2/C3, 3.7 | Report mute plus inject; [HA adversarial](../tests/test_adversarial.py), [compound controls](../tests/test_switch_number_select.py), library report-generation tests |
 | Label collisions/fallbacks, multi-bank late/misattributed replies, ambiguous targets | C5, 1.8/1.12 | [HA adversarial](../tests/test_adversarial.py), [domain actions](../tests/test_send_raw_command.py), library serial/quarantined label-query tests; dummy second unit, not a second owner |
 | OSD prevalidation/sticky state/parallel calls, CR termination and friendly commands | C1/C4, 3.2/3.3, U7 | [OSD services](../tests/test_osd_services.py), [remote](../tests/test_remote.py), [command errors](../tests/test_command_errors.py), [command encoding](../tests/test_command_encoding.py), library command tests |
 | Enum options, fractional rates, model/firmware and signal presentation | U1-U4, 2, 8 | [translations](../tests/test_translations.py), [media player](../tests/test_media_player.py), [sensors](../tests/test_sensor.py), library formatting/state tests |
+| Empirical `!I25` tail mis-mapped by a firmware that inserts a field (subtitle shift at 25, auto-aspect status at 26), including a payload that stops before 25 | C7, 8.5, U1 | Library protocol tests against the recorded `030225` and `030326` shapes; neither field can be proven from an HA-initiated write, so the physical-remote change in C7 is the only oracle |
 | Release date ordering, unavailable site, unknown charset, size/redirect/allowlist limits | U8, 7.6, 9.1-9.3 | [release coordinator](../tests/test_release_coordinator.py), [update entity](../tests/test_update.py), [firmware install](../tests/test_firmware_install.py); synthetic HTTP/release pages |
 | ZIP/PE graph/range/count/work limits, malformed containers, flash geometry/checksum/identity/plan bypass | F0, 10.1/10.2; **never hostile data on real flash** | Library [firmware robustness](../../aiolumagen/tests/test_firmware_robustness.py) plus extraction/container/plan/protocol tests |
-| Cancellation at command/payload/erase/copy/baud boundaries, leaked callbacks/transport, hung flush/buffer limits | F0 and approved scratch-only 10.4 | Library firmware robustness: systematic cancellation injections and fake transport faults; [session tests](../../aiolumagen/tests/test_firmware_session.py) |
+| Cancellation at command/payload/erase/copy/baud boundaries, leaked callbacks/transport, hung flush/buffer limits, flush-retry recovery | F0 and approved scratch-only 10.4 | Library firmware robustness: systematic cancellation injections and fake transport faults; [session tests](../../aiolumagen/tests/test_firmware_session.py). The **retry path is unexercised unless a run produces one** — see the note under 10.11; zero retries is a record, not coverage |
 | Missing final verification/promotion/hand-back, partial live commit wrongly called safe, identity at handoff | F0; happy-path F3 only | Library firmware robustness/overrides; [HA install](../tests/test_firmware_install.py) argument wiring/error/power tests |
 | Firmware command gates, early abort/unload, failed preparation, real deferred reload, no false power success | 10.6-10.11 | [firmware gating](../tests/test_firmware_gating.py), HA install real-reload and unconfirmed-power fixtures; runtime logs/screens for successful hardware path |
 | Fixture lies: wrong outage cause, warning overcount, missed detect deadline, cancelled/empty campaign, unsafe restore | P0, results review | [proxy tests](../tests/test_hardware_fault_proxy.py), [probe tests](../tests/test_hardware_probe.py); check planned/completed counts and skips |
