@@ -19,10 +19,10 @@
 ## Runtime Dependency
 
 ```
-aiolumagen==<version>   # from PyPI
+aiolumagen==<version>   # intended as PyPI; not published yet — see issue #1
 ```
 
-The integration imports from `aiolumagen` directly (client, state, exceptions, enums). During development, `pyproject.toml` overrides this with `[tool.uv.sources]` pointing at the sibling `../aiolumagen` repo via `editable = true`.
+The integration imports from `aiolumagen` directly (client, state, exceptions, enums). During development, `pyproject.toml` overrides this with `[tool.uv.sources]` pointing at the sibling `../aiolumagen` repo via `editable = true`. Because no `aiolumagen` release exists on PyPI yet, that local override is currently the *only* way this integration resolves its requirement — don't assume a bare `pip install`/`uv sync` from the manifest works.
 
 ## Dev Dependencies
 
@@ -90,5 +90,5 @@ No timeout exception: `aiolumagen` has nothing request/response, so it never rai
 
 ## Distribution
 
-- HACS custom repository (not yet in default store): `https://github.com/frankrosano/ha-lumagen`, type *Integration*
+- HACS custom repository (not yet in default store): `https://github.com/richard-berg/ha-lumagen`, type *Integration*. That is the canonical, actively maintained repo for every GitHub operation — see `cross-repo.md`, *GitHub Repositories*. `frankrosano/ha-lumagen` is the stale parent and must not be used for issues, PRs, releases, or install instructions.
 - The deployable artifact is `custom_components/lumagen/` — the top-level `pyproject.toml` is dev metadata only, not shipped
