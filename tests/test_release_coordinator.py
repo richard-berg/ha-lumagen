@@ -84,6 +84,22 @@ async def test_oversize_page_rejected(
         await coordinator._async_update_data()
 
 
+async def test_unknown_charset_fails_closed(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A bogus Content-Type charset must not leak a LookupError."""
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        RELEASES_URL,
+        text=DEFAULT_PAGE,
+        headers={"Content-Type": "text/html; charset=not-a-real-charset"},
+    )
+    coordinator = _coordinator(hass)
+
+    with pytest.raises(UpdateFailed, match="Could not decode"):
+        await coordinator._async_update_data()
+
+
 async def test_timeout_raises_update_failed(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from aiolumagen import LumagenConnectionError, LumagenState
+import pytest
+from aiolumagen import LumagenConnectionError, LumagenError, LumagenState
 from homeassistant import config_entries
 from homeassistant.components.usb import SerialDevice, USBDevice
 from homeassistant.core import HomeAssistant
@@ -183,6 +184,72 @@ async def test_no_response_when_device_info_answers_empty(hass: HomeAssistant) -
         )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "no_response"}
+
+
+async def test_no_ports_reports_actionable_error(hass: HomeAssistant) -> None:
+    """An empty scan keeps the form usable and explains what to do next."""
+    with _patch_scan([]):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "no_ports"}
+
+
+async def test_scan_failure_is_reported_without_crashing(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failing USB scan must not take the whole config flow down."""
+    with patch(
+        "custom_components.lumagen.config_flow.usb.async_scan_serial_ports",
+        side_effect=RuntimeError("usb subsystem unavailable"),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown"}
+    assert "Could not scan for Lumagen serial ports" in caplog.text
+
+
+async def test_unexpected_start_error_reports_unknown(hass: HomeAssistant) -> None:
+    """A non-connection LumagenError during validation is translated, not raw."""
+    client = _make_client_mock()
+    client.start = AsyncMock(side_effect=LumagenError("handshake failed"))
+    with (
+        _patch_scan([_fake_usb_device()]),
+        patch(CLIENT_FACTORY, new=AsyncMock(return_value=client)),
+    ):
+        init = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            init["flow_id"], {CONF_URL: FAKE_URL}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown"}
+
+
+async def test_disconnect_during_device_info_reports_cannot_connect(
+    hass: HomeAssistant,
+) -> None:
+    """A port that opens and then drops while identifying reports cannot_connect."""
+    client = _make_client_mock()
+    client.query_device_info = AsyncMock(
+        side_effect=LumagenConnectionError("link dropped during handshake")
+    )
+    with (
+        _patch_scan([_fake_usb_device()]),
+        patch(CLIENT_FACTORY, new=AsyncMock(return_value=client)),
+    ):
+        init = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            init["flow_id"], {CONF_URL: FAKE_URL}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
 
 
 async def test_already_configured_aborts(hass: HomeAssistant) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -18,8 +19,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiolumagen import (
     LumagenConnectionError,
+    LumagenError,
     LumagenFirmwareAbortError,
     LumagenFirmwareError,
+    LumagenFirmwareImageError,
 )
 from aiolumagen.firmware import (
     SESSION_BAUD,
@@ -356,6 +359,31 @@ async def test_power_on_timeout_aborts_before_firmware(
     assert rig.coordinator.firmware_update_active is False
 
 
+async def test_power_on_timeout_when_standby_also_fails(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    fast_timeouts: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed best-effort standby must not replace the power-on error."""
+    caplog.set_level(logging.DEBUG)
+    rig = await _rig(hass, aioclient_mock, power_on=False)
+    rig.answers_power_on = False
+
+    async def _standby_fails() -> None:
+        rig.calls.append("standby")
+        raise LumagenError("standby rejected")
+
+    rig.client.standby.side_effect = _standby_fails
+
+    with pytest.raises(HomeAssistantError) as err:
+        await rig.install()
+
+    assert err.value.translation_key == "firmware_power_on_timeout"
+    assert rig.calls == ["power_on", "standby"]
+    assert "Standby after a failed power-on also failed: standby rejected" in caplog.text
+
+
 async def test_release_mismatch_rejected_before_device(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, fast_timeouts: None
 ) -> None:
@@ -475,6 +503,22 @@ async def test_unconfirmable_error_leaves_power_and_notifies(
     assert rig.calls[-1] == "start"
     (message,) = notification_messages(hass)
     assert "verify failed; retry before power-cycling" in message
+
+
+async def test_image_error_maps_to_image_translation(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, fast_timeouts: None
+) -> None:
+    rig = await _rig(
+        hass, aioclient_mock, power_on=True, run_exc=LumagenFirmwareImageError("bad image")
+    )
+
+    with pytest.raises(HomeAssistantError) as err:
+        await rig.install()
+
+    assert err.value.translation_key == "firmware_image_invalid"
+    assert err.value.translation_placeholders == {"error": "bad image"}
+    assert rig.coordinator.firmware_update_active is False
+    assert not rig.coordinator.firmware_lock.locked()
 
 
 async def test_connection_error_on_enter(
@@ -746,6 +790,24 @@ async def test_success_notification_error_does_not_fail_the_install(
     await firmware.async_notify_install_complete(hass, rig.coordinator, "030326", result, power)
 
     assert "Could not post the firmware-complete notification" in caplog.text
+
+
+async def test_notification_rendering_falls_back_to_the_raw_template(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, fast_timeouts: None
+) -> None:
+    """A bad placeholder in a translation must not break the notification."""
+    rig = await _rig(hass, aioclient_mock, power_on=True)
+    translations = {
+        "component.lumagen.exceptions.firmware_failed.message": "Failed: {missing}",
+    }
+
+    with patch.object(firmware, "async_get_translations", AsyncMock(return_value=translations)):
+        await firmware.async_notify(
+            hass, rig.coordinator, "firmware_failed", {"error": "verify failed"}
+        )
+
+    (message,) = notification_messages(hass)
+    assert message == "Failed: {missing}"
 
 
 async def test_unexpected_cleanup_failure_reports_power_unknown(

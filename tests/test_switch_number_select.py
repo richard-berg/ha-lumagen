@@ -14,7 +14,7 @@ import dataclasses
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiolumagen import LumagenState
+from aiolumagen import Aspect, LumagenState, Memory
 from aiolumagen.state import SharpnessSensitivity
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
@@ -24,6 +24,8 @@ from custom_components.lumagen.number import NUMBERS, LumagenNumber, _set_fan_sp
 from custom_components.lumagen.select import (
     _closest_aspect_label,
     _current_sharpness_sensitivity,
+    _select_aspect,
+    _select_memory,
     _select_subtitle_shift,
 )
 from custom_components.lumagen.switch import _set_game_mode
@@ -235,6 +237,113 @@ async def test_number_set_fan_speed_dispatches_to_client() -> None:
     client.set_fan_speed.assert_awaited_once_with(4)
 
 
+async def test_select_aspect_dispatches_known_ratio() -> None:
+    client = MagicMock()
+    client.send_command = AsyncMock()
+
+    await _select_aspect(client, LumagenState(), "16:9")
+
+    client.send_command.assert_awaited_once_with(Aspect.RATIO_16_9)
+
+
+async def test_select_aspect_unknown_label_is_no_op() -> None:
+    client = MagicMock()
+    client.send_command = AsyncMock()
+
+    await _select_aspect(client, LumagenState(), "Bogus")
+
+    client.send_command.assert_not_called()
+
+
+async def test_select_memory_dispatches_known_slot() -> None:
+    client = MagicMock()
+    client.send_command = AsyncMock()
+
+    await _select_memory(client, LumagenState(), "A")
+
+    client.send_command.assert_awaited_once_with(Memory.A)
+
+
+async def test_select_memory_unknown_label_is_no_op() -> None:
+    client = MagicMock()
+    client.send_command = AsyncMock()
+
+    await _select_memory(client, LumagenState(), "Bogus")
+
+    client.send_command.assert_not_called()
+
+
+async def test_select_generic_dispatch_tracks_optimistic_option() -> None:
+    """A descriptor-backed select writes and remembers the chosen option."""
+    from custom_components.lumagen.select import SELECTS, LumagenSelect
+
+    description = next(d for d in SELECTS if d.key == "aspect_select")
+    client = MagicMock()
+    client.send_command = AsyncMock()
+    coord = MagicMock()
+    coord.client = client
+    coord.data = LumagenState()
+
+    entity = LumagenSelect.__new__(LumagenSelect)
+    entity.coordinator = coord
+    entity.entity_description = description
+    entity._optimistic_option = None
+    entity.async_write_ha_state = MagicMock()
+
+    await entity.async_select_option("16:9")
+
+    client.send_command.assert_awaited_once_with(Aspect.RATIO_16_9)
+    assert entity._optimistic_option == "16:9"
+    entity.async_write_ha_state.assert_called_once()
+
+
+async def test_select_without_a_write_path_fails_loudly() -> None:
+    """An override/key mismatch must not quietly dispatch the wrong command."""
+    from custom_components.lumagen.select import SELECTS, LumagenSelect
+
+    description = dataclasses.replace(
+        next(d for d in SELECTS if d.key == "aspect_select"), key="orphan", select_fn=None
+    )
+    coord = MagicMock()
+    coord.client = MagicMock()
+    coord.data = LumagenState()
+
+    entity = LumagenSelect.__new__(LumagenSelect)
+    entity.coordinator = coord
+    entity.entity_description = description
+    entity._optimistic_option = None
+    entity.async_write_ha_state = MagicMock()
+
+    with pytest.raises(HomeAssistantError, match="no write path"):
+        await entity.async_select_option("16:9")
+
+    coord.client.send_command.assert_not_called()
+    entity.async_write_ha_state.assert_not_called()
+
+
+async def test_switch_without_a_write_path_fails_loudly() -> None:
+    """An override/key mismatch must not quietly toggle the wrong setting."""
+    from custom_components.lumagen.switch import SWITCHES, LumagenSwitch
+
+    description = dataclasses.replace(
+        next(d for d in SWITCHES if d.key == "game_mode"), key="orphan", set_fn=None
+    )
+    coord = MagicMock()
+    coord.client = MagicMock()
+    coord.data = LumagenState()
+
+    entity = LumagenSwitch.__new__(LumagenSwitch)
+    entity.coordinator = coord
+    entity.entity_description = description
+    entity.async_write_ha_state = MagicMock()
+
+    with pytest.raises(HomeAssistantError, match="no write path"):
+        await entity.async_turn_on()
+
+    coord.client.set_game_mode.assert_not_called()
+    entity.async_write_ha_state.assert_not_called()
+
+
 async def test_number_fan_speed_entity_writes_and_tracks_value() -> None:
     """The fan-speed entity dispatches to the client and remembers the value."""
     client = MagicMock()
@@ -248,6 +357,21 @@ async def test_number_fan_speed_entity_writes_and_tracks_value() -> None:
 
     client.set_fan_speed.assert_awaited_once_with(10)  # already device units
     assert entity._optimistic_value == 10
+
+
+@pytest.mark.parametrize("value", [None, "abc", object()])
+async def test_number_rejects_non_numeric_values(value: object) -> None:
+    """The coercion guard also covers values ``float()`` cannot convert."""
+    coord = MagicMock()
+    coord.async_set_sharpness = AsyncMock()
+    entity = _number_entity("sharpness_level", coord)
+
+    with pytest.raises(ServiceValidationError) as caught:
+        await entity.async_set_native_value(value)
+
+    assert caught.value.translation_key == "invalid_number_value"
+    coord.async_set_sharpness.assert_not_awaited()
+    assert entity._optimistic_value is None
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 6.5, 50.5])

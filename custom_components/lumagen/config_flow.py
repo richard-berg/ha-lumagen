@@ -89,7 +89,15 @@ class LumagenConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             errors["base"] = error_code
 
-        ports = await usb.async_scan_serial_ports(self.hass)
+        try:
+            ports = await usb.async_scan_serial_ports(self.hass)
+        except Exception:
+            # A scan failure must not crash the flow or leave the user without
+            # a way to type a URL manually. The form still renders; the generic
+            # error points at the log for the underlying cause.
+            _LOGGER.exception("Could not scan for Lumagen serial ports")
+            errors.setdefault("base", "unknown")
+            ports = []
         options = [_option_for_port(p) for p in ports]
         if not options:
             errors.setdefault("base", "no_ports")
