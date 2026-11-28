@@ -341,3 +341,38 @@ async def test_invalid_fixture_parameters_are_rejected(rig: Rig, command: str) -
         pass  # The control server turns parser errors into an error reply.
     else:
         assert reply.startswith("error:")
+
+
+async def test_device_info_requeries_are_counted_apart_from_other_queries(rig: Rig) -> None:
+    """The requery counter is the only evidence that a recovered link re-read identity.
+
+    Device info is never pushed and routine polling never asks for it, so a
+    fresh ``ZQS01`` after recovery is what shows the handshake re-ran. Counting
+    every query would be satisfied by the poll loop alone and prove nothing.
+    """
+    _, writer = await rig.connect()
+    writer.write(b"ZQS01ZQI25ZQS01")
+    await writer.drain()
+    await asyncio.sleep(0.3)
+    assert rig.proxy.counters.queries == 3
+    assert rig.proxy.counters.device_info_queries == 2
+
+    # A state-changing command is not a query, and does not inflate either count.
+    writer.write(b"i4")
+    await writer.drain()
+    await asyncio.sleep(0.3)
+    assert rig.proxy.counters.queries == 3
+    assert rig.proxy.counters.device_info_queries == 2
+    assert rig.proxy.counters.writes_unsolicited == 1
+    writer.close()
+
+
+async def test_query_counts_survive_a_clear(rig: Rig) -> None:
+    """``clear`` cancels faults; it is not a counter reset, or a later check reads zero."""
+    _, writer = await rig.connect()
+    writer.write(b"ZQS01")
+    await writer.drain()
+    await asyncio.sleep(0.3)
+    assert await rig.ctl("clear") == "ok"
+    assert rig.proxy.counters.device_info_queries == 1
+    writer.close()

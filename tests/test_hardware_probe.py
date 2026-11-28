@@ -490,3 +490,149 @@ async def test_detection_deadline_is_not_extended_or_hidden_by_reload(
     )
     assert not result["ok"]
     assert health.wait.await_args_list[1].args[1] <= args.detect_deadline
+
+
+class _InstantSleep:
+    """Stand-in for the probe module's ``asyncio`` that never waits.
+
+    ``run_scenario`` sleeps a 5 s settle after recovery. That is real time the
+    operator's campaign needs and pure dead time here, so it is elided in this
+    module's reference only — everything else delegates to the real module.
+    """
+
+    def __init__(self, real: object) -> None:
+        self._real = real
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+    @staticmethod
+    async def sleep(_seconds: float) -> None:
+        return None
+
+
+def _scenario_rig(
+    monkeypatch: pytest.MonkeyPatch,
+    health: MagicMock,
+    statuses: list[dict[str, int]],
+) -> MagicMock:
+    """Wire run_scenario's collaborators, handing out ``statuses`` in order."""
+    ha = MagicMock()
+    ha.lumagen_logs = AsyncMock(return_value={})
+    ha.service = AsyncMock()
+    health.identity_values.return_value = {}
+    calls = {"status": 0}
+
+    async def ctl(_address: str, line: str) -> str:
+        if line != "status":
+            return "ok"
+        counters = statuses[min(calls["status"], len(statuses) - 1)]
+        calls["status"] += 1
+        return json.dumps({"counters": counters})
+
+    monkeypatch.setattr(probe, "proxy_ctl", ctl)
+    monkeypatch.setattr(probe, "_ha_action", AsyncMock())
+    monkeypatch.setattr(probe, "asyncio", _InstantSleep(asyncio))
+    return ha
+
+
+async def test_an_abrupt_close_must_be_noticed_promptly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A closed connection is reported to the client, not discovered by a poll.
+
+    The campaign-wide 75 s deadline is five poll intervals, so it cannot tell
+    "acted on the connection-lost callback" from "acted at the next tick" —
+    the regression that once left a dropped link looking connected for 15 s.
+    """
+    health = MagicMock()
+    health.up = True
+    health.wait = AsyncMock(side_effect=[0, None, None])
+    ha = _scenario_rig(monkeypatch, health, [{"writes_unsolicited": 0, "concurrent_refused": 0}])
+    args = argparse.Namespace(
+        proxy_control="unused", recovery_deadline=1, detect_deadline=75, max_warnings=6
+    )
+
+    result = await probe.run_scenario(
+        probe.Scenario("connection closed", ["close"], 0, "either", detect=2.0),
+        ha,
+        health,
+        "test",
+        {"button.query_status": "button.test"},
+        args,
+        probe.Journal(None),
+    )
+
+    assert not result["ok"]
+    assert any("abrupt close" in problem for problem in result["problems"])
+    # The scenario's own window is used, not the campaign-wide one.
+    assert health.wait.await_args_list[1].args[1] <= 2.0
+
+
+async def test_a_prompt_close_is_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    health = MagicMock()
+    health.up = True
+    health.wait = AsyncMock(side_effect=[0, 0, 1.0])
+    statuses = [
+        {"writes_unsolicited": 0, "concurrent_refused": 0},
+        {"writes_unsolicited": 0, "concurrent_refused": 0},
+    ]
+    ha = _scenario_rig(monkeypatch, health, statuses)
+    args = argparse.Namespace(
+        proxy_control="unused", recovery_deadline=1, detect_deadline=75, max_warnings=6
+    )
+
+    result = await probe.run_scenario(
+        probe.Scenario("connection closed", ["close"], 0, "either", detect=5.0),
+        ha,
+        health,
+        "test",
+        {"button.query_status": "button.test"},
+        args,
+        probe.Journal(None),
+    )
+
+    assert result["ok"], result["problems"]
+    assert result["went_down"] is True
+
+
+@pytest.mark.parametrize(("requeries", "ok"), [(0, False), (1, True)])
+async def test_recovery_must_requery_device_info(
+    monkeypatch: pytest.MonkeyPatch, requeries: int, ok: bool
+) -> None:
+    """Device info is never pushed, so only a fresh ZQS01 reveals a firmware change."""
+    health = MagicMock()
+    health.up = True
+    health.wait = AsyncMock(side_effect=[0, 0, 1.0])
+    before = {"writes_unsolicited": 0, "concurrent_refused": 0, "device_info_queries": 7}
+    ha = _scenario_rig(
+        monkeypatch, health, [before, {**before, "device_info_queries": 7 + requeries}]
+    )
+    args = argparse.Namespace(
+        proxy_control="unused", recovery_deadline=1, detect_deadline=75, max_warnings=6
+    )
+
+    result = await probe.run_scenario(
+        probe.Scenario("device silent", ["drop-down on"], 0, "down", device_info_requeried=True),
+        ha,
+        health,
+        "test",
+        {"button.query_status": "button.test"},
+        args,
+        probe.Journal(None),
+    )
+
+    assert result["ok"] is ok, result["problems"]
+    if not ok:
+        assert any("no fresh ZQS01" in problem for problem in result["problems"])
+
+
+async def test_the_silent_recovery_scenarios_require_a_requery() -> None:
+    """The flag has to be on the scenarios that exercise the recovery edge."""
+    flagged = {sc.name for sc in probe.SCENARIOS if sc.device_info_requeried}
+    assert {"device silent", "long stall"} <= flagged
+
+
+async def test_abrupt_close_scenarios_assert_prompt_detection() -> None:
+    deadlines = {sc.name: sc.detect for sc in probe.SCENARIOS}
+    assert deadlines["connection closed"] == probe.PROMPT_DETECT
+    assert deadlines["connection reset"] == probe.PROMPT_DETECT
+    assert probe.PROMPT_DETECT < 15, "must be shorter than one poll interval to be meaningful"

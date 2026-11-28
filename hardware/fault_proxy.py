@@ -104,6 +104,8 @@ class Counters:
     reports_muted: int = 0
     writes_expected: int = 0
     writes_unsolicited: int = 0
+    queries: int = 0
+    device_info_queries: int = 0
     upstream_opens: int = 0
     upstream_failures: int = 0
     unsolicited: list[dict[str, Any]] = field(default_factory=list)
@@ -356,6 +358,14 @@ class FaultProxy:
         while pos < len(text):
             match = _READ_ONLY.match(text, pos)
             if match:
+                self.counters.queries += 1
+                # Counted apart from the rest: ``ZQS01`` is the only way device
+                # info reaches the client, it is never pushed, and routine
+                # polling never sends it. So a new one after recovery is the
+                # evidence that the handshake re-ran and a firmware change made
+                # while the link was down was actually re-read.
+                if match.group(0) == "ZQS01":
+                    self.counters.device_info_queries += 1
                 pos = match.end()
                 continue
             rest = text[pos:]

@@ -1055,6 +1055,26 @@ class Scenario:
     gap: float = 0.0
     identity_unchanged: bool = False
     ha_action: str | None = None
+    detect: float | None = None
+    """Seconds allowed before this fault must be noticed; ``None`` uses
+    ``--detect-deadline``.
+
+    Set it where the fault removes the connection abruptly rather than leaving
+    it silent. A closed or reset socket is reported to the client through the
+    transport's connection-lost callback, so it is actionable immediately;
+    waiting for the next poll tick is a regression that the campaign-wide 75 s
+    deadline cannot see, being five times the 15 s interval it would regress
+    to. It fails the scenario rather than merely recording ``went_down``.
+    """
+    device_info_requeried: bool = False
+    """Require a fresh ``ZQS01`` after recovery.
+
+    Device info is never pushed and routine polling never asks for it, so the
+    only way a firmware change made while the link was down becomes visible is
+    the handshake the client re-runs on the recovery edge. Zero here means it
+    did not run, and the unit would keep reporting its old firmware until the
+    integration was reloaded.
+    """
 
 
 MALFORMED = [
@@ -1075,6 +1095,14 @@ MALFORMED = [
     "overflow_suffix",
 ]
 
+PROMPT_DETECT = 5.0
+"""Seconds allowed for an abrupt connection loss to be noticed.
+
+Two orders of magnitude above the latency observed on hardware and well below
+one poll interval, which is what lets it distinguish "handled when the
+connection reported itself gone" from "handled at the next tick".
+"""
+
 SCENARIOS = [
     Scenario("latency 1s", ["latency-down 1000", "latency-up 1000"], 60, "up"),
     Scenario("latency 4s", ["latency-down 4000"], 60, "up"),
@@ -1091,8 +1119,8 @@ SCENARIOS = [
         "malformed lines", [f"inject {n}" for n in MALFORMED], 20, "up", identity_unchanged=True
     ),
     Scenario("short stall", ["stall on"], 30, "up"),
-    Scenario("long stall", ["stall on"], 90, "down"),
-    Scenario("device silent", ["drop-down on"], 120, "down"),
+    Scenario("long stall", ["stall on"], 90, "down", device_info_requeried=True),
+    Scenario("device silent", ["drop-down on"], 120, "down", device_info_requeried=True),
     Scenario(
         "noise-only traffic",
         ["drop-down on", "repeat-inject bad_power 0.2 120"],
@@ -1101,8 +1129,8 @@ SCENARIOS = [
         identity_unchanged=True,
     ),
     Scenario("commands lost", ["drop-up on"], 120, "down"),
-    Scenario("connection closed", ["close"], 0, "either"),
-    Scenario("connection reset", ["reset"], 0, "either"),
+    Scenario("connection closed", ["close"], 0, "either", detect=PROMPT_DETECT),
+    Scenario("connection reset", ["reset"], 0, "either", detect=PROMPT_DETECT),
     Scenario("connections refused 2 min", ["refuse 120"], 120, "down"),
     Scenario("device port gone 1 min", ["upstream-off 60"], 60, "down"),
     Scenario("flapping link", ["close"], 0, "either", repeat=12, gap=5),
@@ -1230,11 +1258,12 @@ async def run_scenario(
         if sc.gap and i + 1 < sc.repeat:
             await asyncio.sleep(sc.gap)
     went_down = False
+    detect_deadline = args.detect_deadline if sc.detect is None else sc.detect
     if sc.expect == "down":
-        limit = max(0.0, args.detect_deadline - (time.monotonic() - fault_start))
+        limit = max(0.0, detect_deadline - (time.monotonic() - fault_start))
         went_down = (not health.up) or await health.wait(False, limit) is not None
         if not went_down:
-            problems.append(f"still connected {args.detect_deadline:.0f}s after fault start")
+            problems.append(f"still connected {detect_deadline:.0f}s after fault start")
     if sc.ha_action:
         try:
             await _ha_action(ha, health, sc.ha_action, entry_id, journal)
@@ -1246,9 +1275,13 @@ async def run_scenario(
             problems.append("went unavailable")
     else:
         if sc.expect != "down":
-            went_down = (not health.up) or await health.wait(
-                False, max(0.0, hold_left) + 3
-            ) is not None
+            window = detect_deadline if sc.detect is not None else max(0.0, hold_left) + 3
+            went_down = (not health.up) or await health.wait(False, window) is not None
+            if sc.detect is not None and not went_down:
+                problems.append(
+                    f"still connected {sc.detect:.0f}s after an abrupt close; a dropped "
+                    "connection must be acted on when it is reported, not at the next poll"
+                )
         remaining = sc.hold - (time.monotonic() - fault_start)
         if remaining > 0:
             await asyncio.sleep(remaining)
@@ -1270,6 +1303,16 @@ async def run_scenario(
         problems.append(f"{n} unsolicited write(s): {counters['unsolicited'][-n:]}")
     if n := counters["concurrent_refused"] - counters_before["concurrent_refused"]:
         problems.append(f"tried {n} second connection(s)")
+    if sc.device_info_requeried and recovery is not None:
+        requeries = counters.get("device_info_queries", 0) - counters_before.get(
+            "device_info_queries", 0
+        )
+        if requeries < 1:
+            problems.append(
+                "no fresh ZQS01 after recovery: device info was never re-queried, so a "
+                "firmware change made while the link was down stays invisible until the "
+                "integration is reloaded"
+            )
     levels: Counter[str] = Counter()
     for key, item in (await ha.lumagen_logs()).items():
         if (delta := item.get("count", 1) - logs_before.get(key, 0)) > 0:
